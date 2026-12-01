@@ -21,7 +21,8 @@ mgccaStability(
   backend = c("auto", "memory", "hdf5"),
   block_size = 0L,
   store = FALSE,
-  threads = NULL
+  threads = NULL,
+  balance = FALSE
 )
 
 \method{print}{mgcca_stability}(x, ...)
@@ -71,17 +72,22 @@ cannot leave a manifest that no longer describes the data beside it.}
 \code{FALSE}: an analysis function should not write to a user's file
 unasked.}
 
-\item{object}{An object of class \code{"mgcca_stability"}, as returned by
-\code{mgccaStability()}.}
+\item{balance}{If \code{TRUE}, use the balanced operator for the reference
+fit and for every resample, recomputing the block weights in each; see
+Details. Default \code{FALSE}, the unweighted operator.}
 
 \item{...}{Ignored.}
+
+\item{object}{An object of class \code{"mgcca_stability"}, as returned by
+\code{mgccaStability()}.}
 }
 \value{
 An object of class \code{"mgcca_stability"}: a list with
   \item{resamples}{one row per resample, with \code{method}, \code{id},
     \code{left_out}, the retained \code{n}, the \code{overlap} with the
     reference subspace, the \code{rank_margin}, and \code{ok} / \code{reason}
-    for resamples whose refit failed -- reported, never dropped.}
+    for resamples whose refit failed or whose overlap is not defined --
+    reported, never dropped.}
   \item{summary_metrics}{one row per method: number of resamples, number
     failed, minimum and median overlap, and the minimum rank margin.}
   \item{reference}{the reference spectrum \code{mu}, its eigenvalue
@@ -89,6 +95,14 @@ An object of class \code{"mgcca_stability"}: a list with
   \item{validity}{the gap check on the reference fit.}
   \item{plan}{the realised resampling plan, so a run reproduces from what it
     returns rather than from a seed plus matching RNG settings.}
+  \item{balancing}{only when \code{balance = TRUE}: a list of two data
+    frames. \code{reference} has one row per block with the top-\eqn{L}
+    \code{ceiling}, the \code{weight} and the numerical \code{rank} of the
+    block's summand, as in \code{\link{mgccaSensitivity}}. \code{resamples}
+    has the same columns for every refit that produced a fit, keyed by
+    \code{method}, \code{id} and \code{block}. A refit that stopped has no
+    rows there, because no weight was computed for it; a resample whose
+    overlap is not defined keeps the weights its refit produced.}
   \item{settings, groups, provenance, call}{the record of how it was
     produced. When \code{store = TRUE} a \code{storage} element records the
     HDF5 group written to.}
@@ -134,13 +148,41 @@ below one signals genuine ill-conditioning.
   proportional to each block's own mean positive eigenvalue, which is what lets
   one number serve a 485,000-column block and a 4-column one in the same fit.
 
-\strong{What moves and what does not.} The blocks' standardisation is that of
-the full fit and is held fixed; only the participant set changes. So this
-measures stability of the estimated subspace to the sample, not to the whole
-preprocessing pipeline.
+\strong{What is measured, and what is not.} Three things are easy to
+confuse. The stability of the fitted representation in \code{x} itself is
+not what this function measures: it does not reuse the fit's preprocessing
+or penalty. What it measures is the stability of a reference operator built
+here from the source blocks, always standardised over the full sample, with
+the ridge from this function's own rule (\code{gamma}) unless \code{lambda}
+is given, and balanced only when \code{balance = TRUE}. A resample changes
+only the participant set; the standardisation and the ridge stay those of
+the full sample. Nor is it the resampling procedure reported in the
+method's paper, which is a full refit that also recomputes the ridge and
+the centring on every resample. So this measures the stability of the
+estimated subspace to the sample, not to the whole preprocessing pipeline.
 
-\code{print()} reports the resampling settings, then
-  \code{summary_metrics}, then the number of resamples whose refit failed,
+\strong{Balanced or unbalanced operator.} With \code{balance = FALSE} (the
+default) every fit uses the unweighted operator, as in earlier versions.
+With \code{balance = TRUE} every fit uses the balanced operator described in
+\code{\link{mgccaSensitivity}}: each block's summand is weighted by its
+top-\eqn{L} weight before the subspace is taken. This applies to the
+reference fit and to each resample's fit, and in a resample the ceilings and
+weights are recomputed from that resample's participants and their
+availability pattern, so each refit carries its own weights. A block that
+cannot be balanced in the reference fit stops the call with an error naming
+it. In a resample the same refusal is recorded as a failed resample, with
+its message in \code{reason}; no weight is substituted.
+
+\strong{Failed resamples.} A resample is marked \code{ok = FALSE}, with its
+\code{reason}, when its refit stops, and also when its overlap is not
+defined because the reference frame restricted to the shared participants,
+or the refit's own frame, has rank below \eqn{L}. Such a resample carries no
+overlap; \code{summary_metrics} counts it in \code{n_failed} and leaves it
+out of the overlap and rank-margin summaries.
+
+\code{print()} reports the resampling settings (and, for a
+  balanced run, the reference block weights), then
+  \code{summary_metrics}, then the number of failed resamples,
   and closes with the reminder that the rank margin says whether the
   comparison is well posed rather than whether the components are separated.
 
@@ -151,8 +193,8 @@ preprocessing pipeline.
 \code{plot()} draws one point per successful resample, overlap
   against rank margin and coloured by method. Reading the two axes together
   is the point: a high overlap at a low rank margin compares directions
-  barely present in the shared participants. Resamples whose refit failed
-  carry no overlap and are absent from the panel; they stay in
+  barely present in the shared participants. Failed resamples carry no
+  overlap and are absent from the panel; they stay in
   \code{$resamples} with their reason.
 }
 \examples{

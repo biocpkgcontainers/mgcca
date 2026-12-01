@@ -1,3 +1,13 @@
+# Changes in version 1.1.1
+
+- `mgcca(balance = TRUE)` weights each table by its top-L weight (penalized
+  method only); the default is unchanged.
+- `mgccaStability()` gains `balance`, and marks a resample as failed when its
+  overlap is undefined instead of reporting `NA`.
+- `mgcca()`, `getTables()`, `mgccaImportHDF5()` and `mgccaAudit()` match
+  samples to participants through `sampleMap()`; two samples of one
+  participant in an experiment stop with an error.
+
 # mgcca 0.99.8
 
 - Exported functions now follow one naming convention, camelCase: the twelve

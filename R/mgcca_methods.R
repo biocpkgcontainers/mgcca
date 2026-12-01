@@ -56,6 +56,11 @@ print.mgcca <- function(x, ...) {
                         "   <- NOT IDENTIFIED" else ""))
     if (!is.null(x$scores))
         cat("  scores      : available (per table)\n")
+    bal <- attr(x, "desc")$balancing
+    if (isTRUE(attr(x, "desc")$balance) && !is.null(bal))
+        cat(sprintf("  balanced    : yes (weights %s)\n",
+                    paste(sprintf("%s = %.3g", bal$block, bal$weight),
+                          collapse = ", ")))
     # An in-memory fit (mgcca(filename = NULL)) is not written to disk, so it
     # cannot be reloaded with mgccaLoad() and the reliability layer cannot run on
     # it. File-backed fits print exactly as before (their desc has no backend).

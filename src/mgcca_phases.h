@@ -9,6 +9,9 @@
 #include <BigDataStatMeth.hpp>
 #include "mgcca_io.h"
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -366,13 +369,115 @@ inline void run_svd(const std::string& filename, const std::string& tmp_group,
     }
 }
 
+// ---- Top-L balancing of the operator summands --------------------------------
+// One layer's summand B_j (its M_j, m x m) enters the balanced operator with the
+// weight w_j = J c_{j,L}^{-1} / sum_h c_{h,L}^{-1}, where c_{j,L} is the sum of the
+// L largest eigenvalues of A_j = D B_j D and D = diag(K^{-1/2}) is the operator's
+// own availability weighting, left unchanged. The weights average one, so the
+// sqrt(J) scaling of Y stays correct. A layer whose A_j has numerical rank below L
+// (eigenvalues above rank_tol times the largest), or whose ceiling is zero or not
+// finite, has no defined weight and is refused, never capped. These are the rules
+// and the words of the reliability layer's balanced operator (reference_fit),
+// which calls the same two functions.
+inline void topl_capacity(const Eigen::MatrixXd& Bj, const Eigen::VectorXd& D,
+                          long L, const std::string& nm, double eps,
+                          double rank_tol, double& c_out, long& rank_out) {
+    Eigen::MatrixXd Aj = D.asDiagonal() * Bj * D.asDiagonal();
+    Aj = 0.5 * (Aj + Aj.transpose().eval());
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> ea(Aj, Eigen::EigenvaluesOnly);
+    if (ea.info() != Eigen::Success)
+        throw std::runtime_error("block '" + nm + "': the eigenvalues of its "
+                                 "summand could not be computed");
+    const Eigen::VectorXd ev = ea.eigenvalues().reverse();   // decreasing
+    const double mx = ev(0);
+    long rk = 0;
+    for (long r = 0; r < ev.size(); ++r) if (ev(r) > rank_tol * mx) rk++;
+    double c = 0.0;
+    for (long l = 0; l < L; ++l) c += ev(l);
+    c_out = c;
+    rank_out = rk;
+    if (rk < L)
+        throw std::runtime_error("block '" + nm + "' cannot be balanced: its "
+            "summand has numerical rank " + std::to_string((long long)rk) +
+            ", below L = " + std::to_string((long long)L) + ", so its top-L "
+            "ceiling is not defined. Lower L, or leave this block out.");
+    if (!(std::isfinite(c) && c > eps))
+        throw std::runtime_error("block '" + nm + "' cannot be balanced: the "
+            "sum of the L largest eigenvalues of its summand is zero or not "
+            "finite, so its balancing weight is not defined.");
+}
+
+inline Eigen::VectorXd topl_weights(const Eigen::VectorXd& cL) {
+    const Eigen::VectorXd inv = cL.cwiseInverse();
+    Eigen::VectorXd w = (double)cL.size() * inv / inv.sum();
+    if (!w.allFinite() || (w.array() <= 0.0).any())
+        throw std::runtime_error("the balancing weights are not finite and positive");
+    return w;
+}
+
+// What a balanced fit reports back: the J weights, top-L ceilings and numerical
+// ranks, in the order of `datasets`.
+struct BalanceInfo {
+    Eigen::VectorXd w;
+    Eigen::VectorXd cL;
+    Eigen::VectorXi rank;
+};
+
+// ---- Budget of the direct (in-RAM) symmetric eigensolver ----------------------
+// run_eigen solves the m x m operator directly only when m is at most N_DIRECT
+// (8192, overridable through MGCCA_EIGEN_DIRECT_MAX) and an estimate of ~5 dense
+// m x m doubles fits a RAM budget (4096 MB, overridable through
+// MGCCA_EIGEN_MAX_MB); otherwise it goes out-of-core. Balancing needs a full
+// eigendecomposition of every layer's m x m summand, so it is available only
+// where the direct solver is.
+struct EigenBudget {
+    int n_direct;
+    double est_mb;
+    double budget_mb;
+    bool mem_ok;
+};
+
+inline EigenBudget eigen_budget(std::size_t m) {
+    EigenBudget b;
+    b.n_direct = 8192;                                    // hard dimension cap
+    { const char* ev = std::getenv("MGCCA_EIGEN_DIRECT_MAX");
+      if (ev && *ev) { int v = std::atoi(ev); if (v > 0) b.n_direct = v; } }
+    // m^2 is formed in double to avoid integer overflow for large m.
+    b.est_mb = 5.0 * (double)m * (double)m * 8.0 / (1024.0 * 1024.0);
+    b.budget_mb = 4096.0;
+    { const char* ev = std::getenv("MGCCA_EIGEN_MAX_MB");
+      if (ev && *ev) { double v = std::atof(ev); if (v > 0) b.budget_mb = v; } }
+    b.mem_ok = (b.est_mb <= b.budget_mb);
+    return b;
+}
+
+// Refuse balancing when the per-layer eigendecompositions would exceed the
+// direct solver's budget. No out-of-core alternative is attempted.
+inline void require_balance_budget(std::size_t m) {
+    const EigenBudget b = eigen_budget(m);
+    if ((long long)m <= (long long)b.n_direct && b.mem_ok) return;
+    char est[64], bud[64];
+    std::snprintf(est, sizeof(est), "%.0f", b.est_mb);
+    std::snprintf(bud, sizeof(bud), "%.0f", b.budget_mb);
+    throw std::runtime_error("balance = TRUE is not available for this fit: "
+        "balancing needs a dense eigendecomposition of every table's n x n "
+        "summand, and with n = " + std::to_string((long long)m) +
+        " individuals that exceeds the direct eigensolver's limits (at most " +
+        std::to_string((long long)b.n_direct) + " individuals, and an estimated " +
+        est + " MB against a budget of " + bud + " MB). Fit with balance = FALSE.");
+}
+
 // ---- Phase 2: Ksum, MKsum05, eigen, Y --------------------------------------
-// Returns the eigenvalues.
+// Returns the eigenvalues. With `balance`, the layer summands M_j are weighted by
+// their top-L weights before they are added (see topl_capacity); the weights,
+// ceilings and ranks are reported through `binfo` when it is given.
 inline Rcpp::NumericVector run_eigen(const std::string& filename,
                                      const std::string& tmp_group,
                                      const std::vector<std::string>& datasets,
                                      int nfac, const std::string& final_group,
-                                     Rcpp::Nullable<int> threads) {
+                                     Rcpp::Nullable<int> threads,
+                                     bool balance = false,
+                                     BalanceInfo* binfo = nullptr) {
     const std::size_t J = datasets.size();
     Eigen::VectorXd Ksum;
     for (std::size_t j = 0; j < J; ++j) {
@@ -389,6 +494,26 @@ inline Rcpp::NumericVector run_eigen(const std::string& filename,
     if (nfac < 1 || nfac > (int)m)
         throw std::runtime_error("run_eigen: nfac (" + std::to_string(nfac) +
             ") must be in 1.." + std::to_string(m) + " (number of individuals)");
+
+    // Top-L weights, one layer at a time: each M_j is read whole (m x m, the size
+    // the direct solver below already holds), so only one is in RAM at a time.
+    std::vector<double> wbal(J, 1.0);
+    if (balance) {
+        require_balance_budget(m);
+        Eigen::VectorXd cL((Eigen::Index)J);
+        Eigen::VectorXi rk((Eigen::Index)J);
+        for (std::size_t j = 0; j < J; ++j) {
+            Rcpp::checkUserInterrupt();
+            Eigen::MatrixXd Mj = read_full(filename, tmp_group + "/Mi", datasets[j]);
+            double c = 0.0; long r = 0;
+            topl_capacity(Mj, Ksum05, (long)nfac, datasets[j], 1e-8, 1e-8, c, r);
+            cL((Eigen::Index)j) = c;
+            rk((Eigen::Index)j) = (int)r;
+        }
+        const Eigen::VectorXd w = topl_weights(cL);
+        for (std::size_t j = 0; j < J; ++j) wbal[j] = w((Eigen::Index)j);
+        if (binfo) { binfo->w = w; binfo->cL = cL; binfo->rank = rk; }
+    }
 
     // Msum = sum_j M_j and MKsum05 = D Msum D built ROW-BLOCK by ROW-BLOCK, so
     // peak RAM is bounded to (brows x m) instead of the whole m x m matrix.
@@ -415,7 +540,10 @@ inline Rcpp::NumericVector run_eigen(const std::string& filename,
             std::vector<hsize_t> off = {0, (hsize_t)r0}, cnt = {(hsize_t)m, (hsize_t)br},
                                  st = {1, 1}, bl = {1, 1};
             dMi[j]->readDatasetBlock(off, cnt, st, bl, Mb.begin());
-            buf += Eigen::Map<Eigen::MatrixXd>(Mb.begin(), (Eigen::Index)br, (Eigen::Index)m);
+            if (balance)
+                buf += wbal[j] * Eigen::Map<Eigen::MatrixXd>(Mb.begin(), (Eigen::Index)br, (Eigen::Index)m);
+            else
+                buf += Eigen::Map<Eigen::MatrixXd>(Mb.begin(), (Eigen::Index)br, (Eigen::Index)m);
         }
         std::vector<hsize_t> woff = {0, (hsize_t)r0}, wcnt = {(hsize_t)m, (hsize_t)br},
                              st = {1, 1}, bl = {1, 1};
@@ -438,20 +566,14 @@ inline Rcpp::NumericVector run_eigen(const std::string& filename,
     // iterative out-of-core path, and even then retry directly on non-convergence.
     // keig = nfac+1 so the EXTERNAL gap mu_L - mu_{L+1} is always defined (when it
     // exists); downstream slices to nfac. N_DIRECT overridable via env for testing.
-    int N_DIRECT = 8192;                                  // hard dimension cap
-    { const char* ev = std::getenv("MGCCA_EIGEN_DIRECT_MAX");
-      if (ev && *ev) { int v = std::atoi(ev); if (v > 0) N_DIRECT = v; } }
     // Memory gate: a full symmetric decomposition needs the operator + eigenvectors +
     // LAPACK workspace + read copies -- budget ~5 dense m x m doubles. Take the direct
     // path only if it also fits a RAM budget (MGCCA_EIGEN_MAX_MB, default 4 GB), not by
     // dimension alone (a nominal fit != a safe/cheap O(m^3) solve). This is an
-    // implementation SAFETY ESTIMATE, not a peak-RSS prediction. m^2 is formed in
-    // double to avoid integer overflow for large m.
-    double est_mb = 5.0 * (double)m * (double)m * 8.0 / (1024.0 * 1024.0);
-    double budget_mb = 4096.0;
-    { const char* ev = std::getenv("MGCCA_EIGEN_MAX_MB");
-      if (ev && *ev) { double v = std::atof(ev); if (v > 0) budget_mb = v; } }
-    const bool mem_ok = (est_mb <= budget_mb);
+    // implementation SAFETY ESTIMATE, not a peak-RSS prediction. See eigen_budget.
+    const EigenBudget ebud = eigen_budget(m);
+    const int N_DIRECT = ebud.n_direct;                   // hard dimension cap
+    const bool mem_ok = ebud.mem_ok;
     int keig = std::min(std::max(nfac + 1, 2), (int)m);
 
     // Relative-residual with a denominator guard: when ||S V|| is numerically zero the

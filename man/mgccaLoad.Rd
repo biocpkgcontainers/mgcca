@@ -25,7 +25,8 @@ An object of class \code{"mgcca"} (see \code{\link{mgccaResults}}),
 Rebuilds a full \code{"mgcca"} object from a results file written
   by \code{\link{mgcca}}, using \emph{only} the file: it reads the provenance
   manifest stored as native HDF5 attributes (method, lambda, route,
-  route_dual, nfac, datasets, eigenvalues, ...) and combines it with
+  route_dual, nfac, datasets, eigenvalues, and for a fit made with
+  \code{balance = TRUE} its balancing weights, ...) and combines it with
   \code{\link{mgccaResults}} (which reads the numeric blocks). No original R
   session, descriptor list or \code{.rds} is needed -- the file is
   self-describing.

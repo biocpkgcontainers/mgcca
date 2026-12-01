@@ -16,7 +16,8 @@ mgcca_rcpp(
   route = "auto",
   tmp_group = "MGCCA_TMP",
   final_group = "FINAL_RESULTS",
-  threads = NULL
+  threads = NULL,
+  balance = FALSE
 )
 }
 \arguments{
@@ -49,10 +50,15 @@ covariance route for all tables; \code{"dual"} forces the Gram route.}
 \item{final_group}{Group for results (default \code{"FINAL_RESULTS"}).}
 
 \item{threads}{Optional thread count.}
+
+\item{balance}{If TRUE, weight each table's summand by its top-L balancing
+weight before the operator is assembled (see \code{\link{mgcca}}).}
 }
 \value{
 A descriptor list (filename, datasets, nfac, m, eigenvalues, route,
-  route_dual, final_group). Results are written under \code{final_group}.
+  route_dual, final_group, and with \code{balance} the per-table
+  \code{balance_weight}, \code{balance_ceiling} and \code{balance_rank}).
+  Results are written under \code{final_group}.
 }
 \description{
 MGCCA over HDF5 (single-call C++ orchestrator)

@@ -253,12 +253,16 @@ mgcca_lambda_gram_rcpp <- function(filename, group, datasets, chunk_cols, do_sca
 #' @param tmp_group Group for intermediates (default \code{"MGCCA_TMP"}).
 #' @param final_group Group for results (default \code{"FINAL_RESULTS"}).
 #' @param threads Optional thread count.
+#' @param balance If TRUE, weight each table's summand by its top-L balancing
+#'   weight before the operator is assembled (see \code{\link{mgcca}}).
 #' @return A descriptor list (filename, datasets, nfac, m, eigenvalues, route,
-#'   route_dual, final_group). Results are written under \code{final_group}.
+#'   route_dual, final_group, and with \code{balance} the per-table
+#'   \code{balance_weight}, \code{balance_ceiling} and \code{balance_rank}).
+#'   Results are written under \code{final_group}.
 #' @seealso \code{\link{mgcca}}, \code{\link{mgccaResults}}
 #' @keywords internal
-mgcca_rcpp <- function(filename, in_group, datasets, nfac, inv_method, lambda = NULL, scores = FALSE, scale = TRUE, route = "auto", tmp_group = "MGCCA_TMP", final_group = "FINAL_RESULTS", threads = NULL) {
-    .Call(`_mgcca_mgcca_rcpp`, filename, in_group, datasets, nfac, inv_method, lambda, scores, scale, route, tmp_group, final_group, threads)
+mgcca_rcpp <- function(filename, in_group, datasets, nfac, inv_method, lambda = NULL, scores = FALSE, scale = TRUE, route = "auto", tmp_group = "MGCCA_TMP", final_group = "FINAL_RESULTS", threads = NULL, balance = FALSE) {
+    .Call(`_mgcca_mgcca_rcpp`, filename, in_group, datasets, nfac, inv_method, lambda, scores, scale, route, tmp_group, final_group, threads, balance)
 }
 
 #' Read several datasets of one HDF5 file in a single open

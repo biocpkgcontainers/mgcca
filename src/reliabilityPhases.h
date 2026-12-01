@@ -208,34 +208,13 @@ inline RefFit reference_fit(const std::vector<Eigen::MatrixXd>& Glist,
             Rcpp::checkUserInterrupt();
             const std::string nm = (j < names.size() && !names[j].empty())
                 ? names[j] : std::to_string((long long)(j + 1));
-            Eigen::MatrixXd Aj = D.asDiagonal() * Bj[j] * D.asDiagonal();
-            Aj = 0.5 * (Aj + Aj.transpose().eval());
-            Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> ea(Aj, Eigen::EigenvaluesOnly);
-            if (ea.info() != Eigen::Success)
-                throw std::runtime_error("block '" + nm + "': the eigenvalues of its "
-                                         "summand could not be computed");
-            const Eigen::VectorXd ev = ea.eigenvalues().reverse();   // decreasing
-            const double mx = ev(0);
-            long rk = 0;
-            for (long r = 0; r < ev.size(); ++r) if (ev(r) > rank_tol * mx) rk++;
-            double c = 0.0;
-            for (long l = 0; l < L; ++l) c += ev(l);
+            // The same capacity and guards mgcca(balance = TRUE) uses (mgcca_phases.h).
+            double c = 0.0; long rk = 0;
+            mgcca::topl_capacity(Bj[j], D, L, nm, eps, rank_tol, c, rk);
             F.rank_num((Eigen::Index)j) = (int)rk;
             F.cL((Eigen::Index)j) = c;
-            if (rk < L)
-                throw std::runtime_error("block '" + nm + "' cannot be balanced: its "
-                    "summand has numerical rank " + std::to_string((long long)rk) +
-                    ", below L = " + std::to_string((long long)L) + ", so its top-L "
-                    "ceiling is not defined. Lower L, or leave this block out.");
-            if (!(std::isfinite(c) && c > eps))
-                throw std::runtime_error("block '" + nm + "' cannot be balanced: the "
-                    "sum of the L largest eigenvalues of its summand is zero or not "
-                    "finite, so its balancing weight is not defined.");
         }
-        const Eigen::VectorXd inv = F.cL.cwiseInverse();
-        F.w = (double)J * inv / inv.sum();
-        if (!F.w.allFinite() || (F.w.array() <= 0.0).any())
-            throw std::runtime_error("the balancing weights are not finite and positive");
+        F.w = mgcca::topl_weights(F.cL);
         for (std::size_t j = 0; j < J; ++j) M += F.w((Eigen::Index)j) * Bj[j];
     }
     F.S = D.asDiagonal() * M * D.asDiagonal();

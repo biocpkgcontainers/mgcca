@@ -30,8 +30,12 @@ using namespace Rcpp;
 //' @param tmp_group Group for intermediates (default \code{"MGCCA_TMP"}).
 //' @param final_group Group for results (default \code{"FINAL_RESULTS"}).
 //' @param threads Optional thread count.
+//' @param balance If TRUE, weight each table's summand by its top-L balancing
+//'   weight before the operator is assembled (see \code{\link{mgcca}}).
 //' @return A descriptor list (filename, datasets, nfac, m, eigenvalues, route,
-//'   route_dual, final_group). Results are written under \code{final_group}.
+//'   route_dual, final_group, and with \code{balance} the per-table
+//'   \code{balance_weight}, \code{balance_ceiling} and \code{balance_rank}).
+//'   Results are written under \code{final_group}.
 //' @seealso \code{\link{mgcca}}, \code{\link{mgccaResults}}
 //' @keywords internal
 // [[Rcpp::export]]
@@ -42,7 +46,8 @@ Rcpp::List mgcca_rcpp(std::string filename, std::string in_group,
                       std::string route = "auto",
                       std::string tmp_group = "MGCCA_TMP",
                       std::string final_group = "FINAL_RESULTS",
-                      Rcpp::Nullable<int> threads = R_NilValue)
+                      Rcpp::Nullable<int> threads = R_NilValue,
+                      bool balance = false)
 {
     try {
         H5::Exception::dontPrint();
@@ -71,6 +76,9 @@ Rcpp::List mgcca_rcpp(std::string filename, std::string in_group,
 
         Rcpp::CharacterVector rn =
             mgcca::run_getK(filename, getK_group, datasets, tmp_group);
+        // Balancing needs the direct eigensolver; refuse it now, before the
+        // per-table stages, rather than after them.
+        if (balance) mgcca::require_balance_budget((std::size_t)rn.size());
 
         // Decide the route per table (on the padded X_j: n = #individuals = rows,
         // p = #variables = cols) and split the tables into two work lists. Mi lands
@@ -95,8 +103,10 @@ Rcpp::List mgcca_rcpp(std::string filename, std::string in_group,
         if (!dual_ds.empty())
             mgcca::run_svd(filename, tmp_group, dual_ds, inv_method, dual_lam, "auto", threads);
 
+        mgcca::BalanceInfo binfo;
         Rcpp::NumericVector ev =
-            mgcca::run_eigen(filename, tmp_group, datasets, nfac, final_group, threads);
+            mgcca::run_eigen(filename, tmp_group, datasets, nfac, final_group, threads,
+                             balance, &binfo);
         mgcca::run_cor_ave(filename, tmp_group, datasets, nfac, final_group);
         if (scores) {
             if (!cov_ds.empty())
@@ -110,7 +120,7 @@ Rcpp::List mgcca_rcpp(std::string filename, std::string in_group,
         for (std::size_t j = 0; j < datasets.size(); ++j) route_dual[j] = (bool)is_dual[j];
         route_dual.names() = Rcpp::wrap(datasets);
 
-        return Rcpp::List::create(
+        Rcpp::List out = Rcpp::List::create(
             Rcpp::Named("filename")    = filename,
             Rcpp::Named("datasets")    = datasets,
             Rcpp::Named("nfac")        = nfac,
@@ -120,6 +130,16 @@ Rcpp::List mgcca_rcpp(std::string filename, std::string in_group,
             Rcpp::Named("route")       = route,
             Rcpp::Named("route_dual")  = route_dual,
             Rcpp::Named("final_group") = final_group);
+        if (balance) {
+            Rcpp::NumericVector bw = Rcpp::wrap(binfo.w), bc = Rcpp::wrap(binfo.cL);
+            Rcpp::IntegerVector br = Rcpp::wrap(binfo.rank);
+            bw.names() = Rcpp::wrap(datasets); bc.names() = Rcpp::wrap(datasets);
+            br.names() = Rcpp::wrap(datasets);
+            out["balance_weight"]  = bw;
+            out["balance_ceiling"] = bc;
+            out["balance_rank"]    = br;
+        }
+        return out;
 
     } catch (H5::Exception& e) {
         Rf_error("mgcca_rcpp HDF5 error: %s", e.getDetailMsg().c_str());

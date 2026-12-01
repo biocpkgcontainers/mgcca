@@ -46,6 +46,7 @@
 #' }
 #' @export
 #' @importFrom impute impute.knn
+#' @importFrom SummarizedExperiment assays
 
 mgccaImpute <- function(multiassayexperiment, method = "knn",
                         remove.col = FALSE, impute.zero = FALSE, k = 10,

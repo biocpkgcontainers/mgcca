@@ -12,8 +12,11 @@
 
 ## Write the provenance manifest for a finished run. `res` is the descriptor
 ## returned by mgcca_rcpp(); `method`/`lambda` are the mgcca() call arguments.
+## `balancing` is the table of a balanced fit (block, ceiling, weight, rank),
+## NULL otherwise; an unbalanced fit writes exactly the manifest it always did.
 .mgcca_write_manifest <- function(res, method, lambda,
-                                  input_group = NULL, scale = NULL) {
+                                  input_group = NULL, scale = NULL,
+                                  balancing = NULL) {
     fg <- if (is.null(res$final_group)) "FINAL_RESULTS" else res$final_group
     datasets <- as.character(res$datasets)
 
@@ -35,6 +38,7 @@
     # to be "MGCCA_IN", which is only the default and is user-configurable.
     if (!is.null(input_group)) run$input_group <- as.character(input_group)
     if (!is.null(scale))       run$scale       <- as.integer(isTRUE(scale))
+    if (!is.null(balancing))   run$balance     <- 1L
 
     rd <- res$route_dual                      # named logical vector or NULL
     per <- vector("list", length(datasets))
@@ -45,6 +49,12 @@
         p <- list(route_dual = as.integer(isTRUE(val)))
         if (identical(as.character(method), "penalized") && !is.null(lambda))
             p$lambda <- as.numeric(lambda[[min(i, length(lambda))]])
+        if (!is.null(balancing)) {
+            b <- match(ds, balancing$block)
+            p$balance_weight  <- as.numeric(balancing$weight[b])
+            p$balance_ceiling <- as.numeric(balancing$ceiling[b])
+            p$balance_rank    <- as.integer(balancing$rank[b])
+        }
         per[[i]] <- p
     }
     ## The run-level facts and the per-table ones reach the file through ONE
@@ -68,7 +78,8 @@
 #' @description Rebuilds a full \code{"mgcca"} object from a results file written
 #'   by \code{\link{mgcca}}, using \emph{only} the file: it reads the provenance
 #'   manifest stored as native HDF5 attributes (method, lambda, route,
-#'   route_dual, nfac, datasets, eigenvalues, ...) and combines it with
+#'   route_dual, nfac, datasets, eigenvalues, and for a fit made with
+#'   \code{balance = TRUE} its balancing weights, ...) and combines it with
 #'   \code{\link{mgccaResults}} (which reads the numeric blocks). No original R
 #'   session, descriptor list or \code{.rds} is needed -- the file is
 #'   self-describing.
@@ -151,6 +162,24 @@ mgccaLoad <- function(file, group = "FINAL_RESULTS") {
                             else as.character(man$input_group),
             scale         = if (is.null(man$scale)) NA
                             else as.logical(as.integer(man$scale)))
+        # A balanced fit carries its configuration and its per-table weights,
+        # ceilings and ranks, exactly as the fresh fit's descriptor does.
+        if (!is.null(man$balance) && isTRUE(as.logical(as.integer(man$balance)))) {
+            pa <- function(ds, k) got$datasets[[ds]][[k]]
+            desc$balance   <- TRUE
+            desc$balancing <- data.frame(
+                block   = datasets,
+                ceiling = vapply(datasets, function(ds)
+                              as.numeric(pa(ds, "balance_ceiling")), numeric(1),
+                              USE.NAMES = FALSE),
+                weight  = vapply(datasets, function(ds)
+                              as.numeric(pa(ds, "balance_weight")), numeric(1),
+                              USE.NAMES = FALSE),
+                rank    = vapply(datasets, function(ds)
+                              as.integer(pa(ds, "balance_rank")), integer(1),
+                              USE.NAMES = FALSE),
+                stringsAsFactors = FALSE)
+        }
         # NB `input_group` stays NA when the fit predates it. mgccaLoad() does NOT
         # warn here: it is the general loader, and provenance of the INPUT blocks
         # only matters to the reliability functions. Warning every caller about a

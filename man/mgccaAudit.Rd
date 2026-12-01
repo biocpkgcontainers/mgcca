@@ -125,7 +125,12 @@ availability table itself through the package's own readers, with the same
 union-of-IDs rule the estimator uses. Only the individual IDs are read; no
 block data is materialised, on either route. The union order is the order the
 rows of the audit are in, and \code{$individuals} reports it, so declared
-\code{strata} and \code{weights} can be lined up with it.
+\code{strata} and \code{weights} can be lined up with it. For a
+\code{MultiAssayExperiment} the individuals are the participants of its
+\code{sampleMap()}, matched to the samples of each experiment by the same
+rules \code{\link{getTables}} and the importer apply, so the audit and the
+fit see the same participants in the same blocks; a participant with more
+than one sample in an experiment is refused with an error.
 
 \strong{Support graph.} Blocks \eqn{j} and \eqn{k} are joined by an edge when
 the realised joint availability \eqn{\hat\pi_{jk,c}} reaches

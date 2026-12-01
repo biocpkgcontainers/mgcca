@@ -16,6 +16,17 @@
 #'   variables. A plain \code{list} is assumed to already be individuals x
 #'   variables (as produced by \code{\link{getTables}}).
 #'
+#'   For a \code{MultiAssayExperiment}, the samples of each experiment are
+#'   matched to participants through its \code{sampleMap()}, exactly as
+#'   \code{\link{getTables}} does, and each table is written with the primary
+#'   participant identifiers as row names. Experiments may therefore name the
+#'   same participant differently. The mapping is read and checked for every
+#'   experiment before anything is written, and the assays are then
+#'   materialised and written one at a time. Two samples of one experiment
+#'   mapping to the same participant are refused with an error, as are
+#'   ambiguous or incomplete mappings; see \code{\link{getTables}} for the
+#'   rules.
+#'
 #' @param x Input data: a length-1 character path to an existing HDF5 file, a
 #'   \code{MultiAssayExperiment}, an \code{ExpressionSet}/
 #'   \code{SummarizedExperiment}, or a named \code{list} of matrices.
@@ -134,11 +145,16 @@ mgccaImportHDF5 <- function(x, filename, group = "MGCCA_IN", datasets = NULL,
         return(list(names = names(x), get = function(j) dbl(x[[j]])))
     }
     if (methods::is(x, "MultiAssayExperiment")) {
-        if (!requireNamespace("MultiAssayExperiment", quietly = TRUE))
-            stop("package 'MultiAssayExperiment' is required for this input")
+        # Sample -> participant identifiers for every experiment, read from the
+        # column names and the sampleMap only (no assay value), and checked
+        # before the first table is written. get(j) then materialises
+        # experiment j alone and labels its rows with the participants.
+        map <- .mgcca_mae_map(x)
         ex <- MultiAssayExperiment::experiments(x)
-        return(list(names = names(ex),
-                    get = function(j) dbl(t(SummarizedExperiment::assay(ex[[j]])))))
+        return(list(names = map$names,
+                    get = function(j) .mgcca_set_primary(
+                        dbl(t(SummarizedExperiment::assay(ex[[j]]))),
+                        map$primary[[j]])))
     }
     if (methods::is(x, "SummarizedExperiment"))
         return(list(names = "assay",

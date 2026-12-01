@@ -52,6 +52,17 @@ Dimnames are written in the BigDataStatMeth layout
   inputs (features x samples), assays are transposed to individuals x
   variables. A plain \code{list} is assumed to already be individuals x
   variables (as produced by \code{\link{getTables}}).
+
+  For a \code{MultiAssayExperiment}, the samples of each experiment are
+  matched to participants through its \code{sampleMap()}, exactly as
+  \code{\link{getTables}} does, and each table is written with the primary
+  participant identifiers as row names. Experiments may therefore name the
+  same participant differently. The mapping is read and checked for every
+  experiment before anything is written, and the assays are then
+  materialised and written one at a time. Two samples of one experiment
+  mapping to the same participant are refused with an error, as are
+  ambiguous or incomplete mappings; see \code{\link{getTables}} for the
+  rules.
 }
 \examples{
 data(cardiovascular)

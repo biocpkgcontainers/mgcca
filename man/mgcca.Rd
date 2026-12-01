@@ -19,14 +19,18 @@ mgcca(
   threads = NULL,
   overwrite = TRUE,
   collect = TRUE,
-  outputs = NULL
+  outputs = NULL,
+  balance = FALSE
 )
 }
 \arguments{
 \item{x}{Input data: an HDF5 file path (data already under \code{group}), a
 \code{MultiAssayExperiment}, an \code{ExpressionSet}/
 \code{SummarizedExperiment}, or a named \code{list} of matrices
-(individuals x variables, rownames = individual IDs).}
+(individuals x variables, rownames = individual IDs). The samples of a
+\code{MultiAssayExperiment} are matched to participants through its
+\code{sampleMap()}, with at most one sample per participant in each
+experiment; see \code{\link{getTables}}.}
 
 \item{filename}{Target HDF5 file. When given (the default behaviour up to and
 including 1.3.0), the whole pipeline runs out-of-core on that file. When
@@ -127,6 +131,13 @@ the rest; what you do ask for is bit-for-bit identical to a full
 collection, because the choice only changes what is read back, never what
 was computed. Ignored when \code{collect = FALSE}. See
 \code{\link{mgccaResults}}.}
+
+\item{balance}{If \code{TRUE}, balance the tables before the shared
+components are taken: each table's contribution to the mgcca operator is
+multiplied by its top-\eqn{L} weight (see the section \emph{Balancing the
+tables}). Default \code{FALSE}, which fits exactly as before. Available
+with \code{method = "penalized"} only; any other method is refused with
+an error.}
 }
 \value{
 With \code{collect = TRUE} (default), an object of class
@@ -170,6 +181,48 @@ High-level, one-call entry point for the C++/HDF5 MGCCA pipeline:
   which restores the separation. The warning never changes or aborts the fit.
 }
 
+\section{Balancing the tables}{
+
+  The mgcca operator adds one term per table, \eqn{A_j = K^{-1/2} M_j
+  K^{-1/2}}, where \eqn{M_j} is the table's penalized projector and
+  \eqn{K} counts the tables each individual was measured in. A table whose
+  \eqn{A_j} has large leading eigenvalues can dominate the leading
+  components. With \code{balance = TRUE}, the capacity of table \eqn{j} is
+  \eqn{c_{j,L}}, the sum of the \eqn{L} largest eigenvalues of \eqn{A_j}
+  (\eqn{L} = \code{nfac}), and its weight is
+  \eqn{w_j = J c_{j,L}^{-1} / \sum_h c_{h,L}^{-1}}, so the weights average
+  one. The components are then taken from \eqn{\sum_j w_j A_j}, with the
+  original availability normalisation: \eqn{K} and \eqn{K^{-1/2}} are left
+  unchanged and \eqn{Y^\top K Y = J I_L} still holds. Balancing is a
+  spectral reweighting of the assembled operator. It does not minimise a
+  differently weighted loss, whose normalisation would itself change with
+  the weights. The penalties are computed before balancing, from the
+  unweighted tables, and \code{\link{mgccaSelectLambda}} selects them under
+  the unbalanced operator. Coefficients, scores, correlations, p-values and
+  \code{predict} all follow from the balanced components without change.
+
+  The weights are computed from the data on every fit, so
+  \code{\link{mgccaPermtest}} recomputes them for each permutation. They
+  are reported, with the capacities (\code{ceiling}) and the numerical rank
+  of each \eqn{A_j}, in \code{attr(fit, "desc")$balancing}, and saved in
+  the results file so that \code{\link{mgccaLoad}} restores them. A table
+  whose \eqn{A_j} has numerical rank below \eqn{L} (for example one with
+  fewer variables than \code{nfac}), or whose capacity is zero or not
+  finite, has no defined weight: the fit stops with an error of class
+  \code{"mgcca_balance_ineligible"} naming the table, and no weight is ever
+  capped or set to a default. Lower \code{nfac}, leave the table out, or fit
+  with \code{balance = FALSE}.
+
+  Balancing needs a dense eigendecomposition of every table's
+  \eqn{n \times n} term. On the file-backed route it is therefore available
+  only where the operator itself is solved directly in RAM (at most 8192
+  individuals, and an estimated 4 GB for the decomposition); a larger fit is
+  refused with an error of class \code{"mgcca_balance_too_large"} rather
+  than balanced approximately. The in-memory route, which always solves the
+  operator directly, has no such limit. \code{\link{mgccaStability}} reads
+  the unbalanced operator whatever this argument was.
+}
+
 \examples{
 data(cardiovascular)
 ids <- Reduce(union, list(rownames(X1), rownames(X2), rownames(X3)))[1:150]
@@ -186,6 +239,11 @@ fit <- mgcca(X, nfac = 2, method = "penalized", lambda = rep(0.1, 3),
 fit
 head(fit$Y)
 fit$AVE$AVE_outer_model
+
+## The same fit with the tables balanced by their top-L weights.
+fitb <- mgcca(X, nfac = 2, method = "penalized", lambda = rep(0.1, 3),
+              balance = TRUE)
+attr(fitb, "desc")$balancing
 
 ## The same call with a 'filename' runs out-of-core and leaves a
 ## self-describing HDF5 results file behind (see mgccaLoad()).

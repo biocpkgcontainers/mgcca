@@ -82,10 +82,52 @@
     }
 }
 
+## Top-L balancing weights of the layer summands, the R twin of topl_capacity /
+## topl_weights in src/mgcca_phases.h (same rules, tolerances and words).
+## A_j = D M_j D with D = K^{-1/2} unchanged; c_{j,L} = sum of its L largest
+## eigenvalues; w_j = J c_{j,L}^{-1} / sum_h c_{h,L}^{-1}. A layer of numerical
+## rank below L, or with a zero or non-finite ceiling, is refused, never capped.
+.mgcca_topL_balance <- function(Mi, d, L, nms, eps = 1e-8, rank_tol = 1e-8) {
+    J <- length(Mi); m <- length(d)
+    cL <- numeric(J); rk <- integer(J)
+    for (j in seq_len(J)) {
+        A  <- (d * Mi[[j]]) * rep(d, each = m)
+        A  <- (A + t(A)) / 2
+        ev <- eigen(A, symmetric = TRUE, only.values = TRUE)$values   # decreasing
+        rk[j] <- sum(ev > rank_tol * ev[1L])
+        cL[j] <- sum(ev[seq_len(L)])
+        if (rk[j] < L)
+            .mgcca_balance_refuse(paste0(
+                "block '", nms[j], "' cannot be balanced: its summand has ",
+                "numerical rank ", rk[j], ", below L = ", L, ", so its top-L ",
+                "ceiling is not defined. Lower L, or leave this block out."))
+        if (!(is.finite(cL[j]) && cL[j] > eps))
+            .mgcca_balance_refuse(paste0(
+                "block '", nms[j], "' cannot be balanced: the sum of the L ",
+                "largest eigenvalues of its summand is zero or not finite, so ",
+                "its balancing weight is not defined."))
+    }
+    inv <- 1 / cL
+    w <- J * inv / sum(inv)
+    if (!all(is.finite(w)) || any(w <= 0))
+        .mgcca_balance_refuse("the balancing weights are not finite and positive")
+    data.frame(block = nms, ceiling = cL, weight = w, rank = rk,
+               stringsAsFactors = FALSE)
+}
+
+## A refusal to balance, with a condition class a caller can catch. The same
+## words on both routes; the file-backed one re-signals the C++ message here.
+.mgcca_balance_refuse <- function(msg, class = "mgcca_balance_ineligible") {
+    if (identical(class, "mgcca_balance_ineligible"))
+        msg <- paste0(msg, " (L is 'nfac' here.) Or fit with balance = FALSE.")
+    stop(errorCondition(msg, class = class, call = NULL))
+}
+
 ## The in-memory driver. Arguments mirror mgcca(); `inv` is the resolved integer
 ## method code (1 solve, 2 penalized, 3 geninv/ginv), as in the C++ core.
 .mgcca_memory <- function(x, group, datasets, nfac, scale, method, lambda,
-                          inv, scores, route, collect, outputs, gamma = 1) {
+                          inv, scores, route, collect, outputs, gamma = 1,
+                          balance = FALSE) {
 
     if (is.character(x) && length(x) == 1L)
         stop("in-memory mode cannot read from an HDF5 file path; supply ",
@@ -164,9 +206,18 @@
                          name = nms[j], m = sum(Kd[[j]])))
 
     ## ---- operator, eigen, Y -------------------------------------------------
-    M       <- Reduce(`+`, lapply(blocks, `[[`, "Mi"))
+    ## With balance, each summand carries its top-L weight; K^{-1/2} is the same
+    ## in both cases, and the weights average one, so sqrt(J) below still holds.
     Ksum    <- Reduce(`+`, Kd)
     Ksum05  <- Ksum^(-0.5)
+    balancing <- NULL
+    if (isTRUE(balance)) {
+        Mi <- lapply(blocks, `[[`, "Mi")
+        balancing <- .mgcca_topL_balance(Mi, Ksum05, nfac, nms)
+        M <- Reduce(`+`, Map(`*`, balancing$weight, Mi))
+    } else {
+        M <- Reduce(`+`, lapply(blocks, `[[`, "Mi"))
+    }
     MKsum05 <- (Ksum05 * M) * rep(Ksum05, each = m)     # D M D (whitened operator)
 
     keig <- min(max(nfac + 1L, 2L), m)
@@ -275,6 +326,10 @@
         backend       = "memory",
         eigen         = eig_report,
         mgcca_version = as.character(utils::packageVersion("mgcca")))
+    if (isTRUE(balance)) {
+        desc$balance   <- TRUE
+        desc$balancing <- balancing
+    }
     attr(ans, "desc") <- desc
     ans
 }

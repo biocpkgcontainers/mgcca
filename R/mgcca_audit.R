@@ -268,18 +268,10 @@
         names(ids) <- nms
         return(ids)
     }
-    if (methods::is(x, "MultiAssayExperiment")) {
-        if (!requireNamespace("MultiAssayExperiment", quietly = TRUE))
-            stop("package 'MultiAssayExperiment' is required for this input",
-                 call. = FALSE)
-        ex <- MultiAssayExperiment::experiments(x)
-        ## the importer stores assays transposed (individuals x variables), so
-        ## the individual IDs are the assay's COLUMN names.
-        ids <- lapply(seq_along(ex), function(j)
-            colnames(SummarizedExperiment::assay(ex[[j]])))
-        names(ids) <- names(ex)
-        return(ids)
-    }
+    if (methods::is(x, "MultiAssayExperiment"))
+        ## the participants of each experiment, read through the sampleMap by
+        ## the same helper the importer uses, so both see the same individuals
+        return(.mgcca_mae_map(x)$primary)
     if (methods::is(x, "SummarizedExperiment"))
         return(list(assay = colnames(SummarizedExperiment::assay(x))))
     if (methods::is(x, "ExpressionSet"))
@@ -966,7 +958,12 @@ mgccaAuditLoad <- function(file, group = .mgcca_av_group,
 #' union-of-IDs rule the estimator uses. Only the individual IDs are read; no
 #' block data is materialised, on either route. The union order is the order the
 #' rows of the audit are in, and \code{$individuals} reports it, so declared
-#' \code{strata} and \code{weights} can be lined up with it.
+#' \code{strata} and \code{weights} can be lined up with it. For a
+#' \code{MultiAssayExperiment} the individuals are the participants of its
+#' \code{sampleMap()}, matched to the samples of each experiment by the same
+#' rules \code{\link{getTables}} and the importer apply, so the audit and the
+#' fit see the same participants in the same blocks; a participant with more
+#' than one sample in an experiment is refused with an error.
 #'
 #' \strong{Support graph.} Blocks \eqn{j} and \eqn{k} are joined by an edge when
 #' the realised joint availability \eqn{\hat\pi_{jk,c}} reaches

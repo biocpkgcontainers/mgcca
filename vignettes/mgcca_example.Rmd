@@ -383,16 +383,16 @@ acc_mae <- mgccaImpute(acc_mae, method = "knn", k = 10, impute.zero = TRUE)
 
 `getTables()` turns the assays into the list of tables `mgcca()` expects:
 assays are stored features-by-samples, so each one is transposed on the way out.
-Their row names are full TCGA barcodes, and the patient identifier -- what the
-two tables have to agree on -- is their first 12 characters.
+The columns of each assay are named with full TCGA sample barcodes, and the
+`sampleMap` of the object says which patient each barcode belongs to;
+`getTables()` reads it, so the row names of the tables are the patient
+identifiers the two layers have to agree on (see the next section).
 
 ```{r acc_tables}
 tabs <- getTables(acc_mae)
 class(tabs)
 vapply(tabs, dim, integer(2))                      # individuals x variables
-
-for (a in seq_along(tabs))
-  rownames(tabs[[a]]) <- substr(rownames(tabs[[a]]), 1, 12)
+head(rownames(tabs[[1]]), 3)
 
 length(Reduce(union, lapply(tabs, rownames)))      # individuals in the analysis
 length(Reduce(intersect, lapply(tabs, rownames)))  # measured on both layers
@@ -401,6 +401,60 @@ length(Reduce(intersect, lapply(tabs, rownames)))  # measured on both layers
 So the analysis runs on 79 patients, of whom 46 carry both layers and 33 carry
 expression only. Those 33 are not dropped and nothing is imputed for them: they
 contribute to the expression table and to nothing else.
+
+## Samples and participants
+
+Each experiment of a `MultiAssayExperiment` names its samples its own way, and
+the `sampleMap` links every sample to a participant, a row of `colData`. TCGA
+data are the usual case: each assay names a patient by a different aliquot
+barcode. `getTables()`, `mgcca()`, `mgccaImportHDF5()` and `mgccaAudit()` all
+read the participants through the `sampleMap`, so the tables line up on the
+participant, never on the column names. A small synthetic object shows it:
+three participants measured by RNA, three by methylation, two in common.
+
+```{r samplemap_example}
+set.seed(1)
+rna <- matrix(rnorm(12), 4, 3,
+              dimnames = list(paste0("gene", 1:4),
+                              c("S2_rna", "S1_rna", "S3_rna")))
+met <- matrix(rnorm(6), 2, 3,
+              dimnames = list(paste0("cg", 1:2),
+                              c("S1_met", "S3_met", "S4_met")))
+smap <- data.frame(
+    assay   = factor(c("rna", "rna", "rna", "met", "met", "met")),
+    primary = c("P2", "P1", "P3", "P1", "P3", "P4"),
+    colname = c(colnames(rna), colnames(met)))
+toy <- MultiAssayExperiment(ExperimentList(list(rna = rna, met = met)),
+                            sampleMap = smap)
+
+lapply(getTables(toy), rownames)
+mgccaAudit(toy, L = 1)$table
+```
+
+Each table keeps its own sample order and only the participants it measured;
+the fit aligns them on the union, and the audit shows the same union and which
+participant is present in which table. Because the row names are participant
+identifiers, participant-level variables from `colData` line up with a fit by
+name: `colData(mae)[rownames(fit$Y), ]` returns them in the row order of the
+shared components, which is how the miniACC clinical variables are read
+further down.
+
+mgcca takes at most one sample per participant in each experiment. If two
+samples of one experiment map to the same participant -- technical replicates,
+or a tumour and a normal sample of one patient -- every entry point stops with
+an error naming the experiment and the participants. Replicates are never
+averaged, merged or dropped silently; choose one sample per participant first,
+by subsetting the object or with `MultiAssayExperiment::mergeReplicates()`.
+
+```{r samplemap_replicate}
+smap2 <- smap
+smap2$primary[smap2$colname == "S3_rna"] <- "P1"   # two RNA samples for P1
+toy2 <- MultiAssayExperiment(ExperimentList(list(rna = rna, met = met)),
+                             sampleMap = smap2)
+tryCatch(getTables(toy2), error = conditionMessage)
+```
+
+## Character assays
 
 Some assays arrive from `curatedTCGAData` as **character** matrices -- the ACC
 methylation table is the usual example -- and `mgcca()` needs numeric tables.
@@ -857,10 +911,9 @@ mae <- curatedTCGAData("ACC", c("RNASeq2GeneNorm", "Methylation"),
 mae <- mgccaImpute(mae, method = "knn", k = 10, rowmax = 0.5, colmax = 0.8,
                    remove.col = TRUE, impute.zero = TRUE)
 
-# individuals x variables, aligned by the 12-char sample ID; methylation -> numeric
+# individuals x variables, aligned on the patient through the sampleMap;
+# methylation -> numeric
 tables_list <- getTables(mae)
-for (a in seq_along(tables_list))
-  rownames(tables_list[[a]]) <- substr(rownames(tables_list[[a]]), 1, 12)
 tables_list <- matrixChr2Num(tables_list, index = 1)
 ```
 
@@ -1001,8 +1054,6 @@ mae.subset.imputed <- mgccaImpute(mae.subset, method = "knn", k = 10,
                                   remove.col = TRUE, impute.zero = TRUE)
 
 sub_tables <- getTables(mae.subset.imputed)
-for (a in seq_along(sub_tables))
-  rownames(sub_tables[[a]]) <- substr(rownames(sub_tables[[a]]), 1, 12)
 sub_tables <- matrixChr2Num(sub_tables, index = 1)
 
 sub_sel <- mgccaSelectLambda(sub_tables, nfac = 2, K = 5, seed = 1)
